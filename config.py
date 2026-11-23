@@ -400,8 +400,8 @@ UNKNOWN_VENUE = "Unclassified"
 # private are skipped with a log line. Added 2026-W48.
 
 REDDIT_SUBREDDITS = {
-    "berlin":   ["berlin", "askberlin", "berlinsocialclub"],
-    "new_york": ["nyc", "AskNYC", "FoodNYC"],
+    "berlin":   ["berlin", "askberlin", "berlinsocialclub", "berghaincommunity"],
+    "new_york": ["nyc", "AskNYC", "FoodNYC", "nycbitcheswithtaste"],
     "paris":    ["paris", "ParisTravelGuide"],
 }
 
