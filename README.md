@@ -18,8 +18,12 @@ city-pulse/
 ├── collect_newyork.py      # thin entry point for New York
 ├── collect_paris.py        # thin entry point for Paris
 ├── events.py               # Luma events — topics, venue types, areas
+├── reddit.py               # Reddit talk volume per search term (official API)
 ├── venues.csv              # known venues → venue type (add new ones here)
 ├── analyze.py              # trend scoring + report generation
+├── report.py               # weekly HTML report
+├── run_weekly.sh           # the Sunday run (collect, events, Reddit, report, data backup)
+├── .env                    # Reddit API credentials (git-ignored, never committed)
 ├── data/
 │   ├── berlin/             # berlin CSVs (trends, autocomplete, cumulative)
 │   ├── new_york/           # new york CSVs
@@ -48,6 +52,30 @@ python3 config.py
 ```
 
 Should print seed counts per city and domain — no API calls needed.
+
+### 3. Reddit credentials (optional)
+
+The Reddit collector (`reddit.py`) uses Reddit's official API. Without credentials it
+prints a "Skipping" line and the rest of the weekly run carries on.
+
+1. Log in to Reddit and go to <https://www.reddit.com/prefs/apps>. Click **create another app**.
+   If Reddit asks you to request API access first, fill in its developer request form
+   (personal, non-commercial research, read-only, about 400 requests a week) and wait for approval.
+2. Pick **script**. Name: `city-pulse`. Redirect URI: `http://localhost:8080` (required, not used).
+3. After creating it, the client ID is the short string under the app name; the secret is next to **secret**.
+4. Create a file called `.env` in this folder (it's git-ignored):
+
+   ```
+   REDDIT_CLIENT_ID=your-client-id
+   REDDIT_CLIENT_SECRET=your-secret
+   REDDIT_USER_AGENT=script:city-pulse:v1.0 (weekly research)
+   ```
+
+   The weekly run is started by launchd, which doesn't load your shell profile, so the
+   `.env` file is what it reads. Variables set in the environment win over `.env`.
+5. Check it: `.venv/bin/python reddit.py --city berlin` (takes a couple of minutes).
+
+No extra Python packages are needed; it uses `requests`.
 
 ---
 
@@ -89,6 +117,19 @@ Outputs per city to `data/<city>/`:
 The week label is the ISO week of the most recent Sunday, so the Sunday run and a
 Monday catch-up run get the same label.
 
+### Step 2b: Reddit talk volume
+
+```bash
+.venv/bin/python reddit.py --test          # dry run, no API calls, made-up numbers
+.venv/bin/python reddit.py                 # all cities
+.venv/bin/python reddit.py --city berlin
+```
+
+Outputs per city to `data/<city>/`:
+- `reddit_YYYY-WXX.csv` — per search term: posts, upvotes, comments, top post
+- `reddit_posts_YYYY-WXX.csv` — the matching posts, one row each
+- `reddit_all.csv` — cumulative per-term rows (live runs only)
+
 ### Step 3: Weekly HTML report
 
 ```bash
@@ -99,7 +140,7 @@ Monday catch-up run get the same label.
 Writes `reports/weekly_report_<week>.html`: a "This week" summary at the top (only findings
 that pass the noise checks: beyond normal churn, consistent across Trends pulls), overview with normal-churn context, new/gone per
 domain, Berlin English vs German, auto-flagged tidbits, anchored Trends charts, rising searches,
-AI & builder terms, Luma events and caveats.
+AI & builder terms, Luma events, Reddit talk and caveats.
 Generated automatically by `run_weekly.sh` after the Sunday collection.
 
 ### Step 4: Analyze
@@ -196,6 +237,16 @@ into this folder.
 - **Rising searches**: per domain, Trends' "rising" searches for a whole category in the region
   (`RISING_CATEGORIES` in `config.py`, last 3 months). Our own seed terms are too small for
   Trends to return rising searches. Categories include unrelated sports/TV/celebrity searches.
+- **Reddit talk** (`reddit.py`, from 2026-W48): for every seed term, the posts from the last 7 days
+  in the city's local subreddits (`REDDIT_SUBREDDITS` in `config.py`) that match it, with their upvotes
+  (Reddit's net score) and comment counts. The city name and filler words are dropped from the search
+  ("Berlin nightlife" → "nightlife"), since the subreddit already says which city and Reddit only returns
+  posts containing every word. Comments themselves aren't searched (the API doesn't offer it). Each city
+  has its own mix of subreddits, so compare a city with its own past weeks. The report flags terms with
+  3+ posts and 2× their average of the previous weeks (from 3 weeks of data), and marks them "ahead of
+  Google" when Google Trends shows no rise for the same term. The collector waits 1 second between
+  requests and follows Reddit's rate-limit headers (limit: 100 requests a minute); a full run is about
+  300 requests. Subreddits that are missing, private or NSFW are skipped with a log line.
 - **Schedule**: `run_weekly.sh` runs Berlin + New York every Sunday at 19:00 via
   `~/Library/LaunchAgents/org.citypulse.weekly.plist`. Logs go to `logs/`. If the Mac is
   asleep it runs on wake; if it's shut down, that week is skipped.

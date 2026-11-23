@@ -16,6 +16,13 @@ echo "=== $(date) — events ===" >> "logs/weekly_${stamp}.log"
 .venv/bin/python -W ignore -u events.py >> "logs/weekly_${stamp}.log" 2>&1
 echo "exit code: $?" >> "logs/weekly_${stamp}.log"
 
+# Reddit talk volume (all cities in REDDIT_SUBREDDITS) → data/<city>/reddit_*.csv.
+# Needs REDDIT_CLIENT_ID / REDDIT_CLIENT_SECRET in .env; without them it logs a
+# line and skips.
+echo "=== $(date) — reddit ===" >> "logs/weekly_${stamp}.log"
+.venv/bin/python -W ignore -u reddit.py >> "logs/weekly_${stamp}.log" 2>&1
+echo "exit code: $?" >> "logs/weekly_${stamp}.log"
+
 # Weekly HTML report → reports/weekly_report_<week>.html
 echo "=== $(date) — report ===" >> "logs/weekly_${stamp}.log"
 .venv/bin/python -W ignore -u report.py >> "logs/weekly_${stamp}.log" 2>&1

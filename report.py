@@ -3,7 +3,8 @@ City Cultural Pulse — weekly HTML report
 Builds a single self-contained HTML page comparing Berlin and New York:
 overview + normal churn, new/gone per domain, Berlin English vs German,
 auto-flagged tidbits, anchored Trends charts, Google's rising searches, AI &
-builder terms, Luma events (topics, venue types, areas), and data caveats.
+builder terms, Luma events (topics, venue types, areas), Reddit talk volume,
+and data caveats.
 
 Usage:
     python3 report.py                 # latest collected week
@@ -970,6 +971,143 @@ def section_rising(week: str, caveats: list) -> str:
     return head + "".join(blocks) + "</section>"
 
 
+REDDIT_MIN_POSTS = 3   # a term needs this many posts this week to count as rising
+REDDIT_RISE = 2.0      # ...and this many times its average over the previous weeks
+REDDIT_BASE_WEEKS = 4  # previous weeks averaged
+REDDIT_MIN_WEEKS = 3   # weeks of history (this one included) before flagging rises
+
+
+def load_reddit(city_key: str) -> pd.DataFrame:
+    p = Path("data") / city_key / "reddit_all.csv"
+    if not p.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(p)
+    df = df[df["source"] == "reddit"].copy()
+    for col in ["top_post_title", "top_post_url"]:
+        df[col] = df[col].fillna("")
+    return df
+
+
+def load_reddit_posts(city_key: str, week: str) -> pd.DataFrame:
+    p = Path("data") / city_key / f"reddit_posts_{week}.csv"
+    return pd.read_csv(p) if p.exists() and p.stat().st_size > 1 else pd.DataFrame()
+
+
+def section_reddit(week: str, caveats: list, highlights: list) -> str:
+    """Reddit talk volume per seed term (reddit.py), compared with the term's own
+    previous weeks and with its Google Trends change."""
+    from config import REDDIT_SUBREDDITS
+    head = ('<section id="reddit"><h2>Reddit talk</h2>'
+            '<p class="sub">Posts from the last 7 days in each city\'s local subreddits that match a search term (city name '
+            'left out, since the subreddit already says which city), with their upvotes and comments. Each city has its own '
+            'mix of subreddits, so compare a city with its own previous weeks, not Berlin\'s counts with New York\'s. '
+            'Subreddits: ' + "; ".join(f'{esc(CITIES[k]["display_name"])}: '
+                                       + ", ".join(f"r/{esc(s)}" for s in REDDIT_SUBREDDITS.get(k, []))
+                                       for k in CITY_KEYS) + '.</p>')
+    data = {}
+    for k in CITY_KEYS:
+        df = load_reddit(k)
+        if not df.empty and week in set(df["week"]):
+            data[k] = df[df["week"] <= week]
+    if not data:
+        return head + ('<p class="badge warn">No Reddit data for this week. Collection starts once the Reddit API '
+                       'credentials are set up (see README, "Reddit credentials").</p></section>')
+
+    # Google Trends change per term (last 4 complete weeks vs the 8 before, newest pull)
+    trends_change = {}
+    for k in data:
+        p = Path("data") / k / "trends_all.csv"
+        tdf = load_trends(p) if p.exists() else pd.DataFrame()
+        if not tdf.empty:
+            for (key, domain), r in rising_scores(tdf).items():
+                trends_change[(k, key, domain)] = r["change"]
+    fmt_t = lambda c: "–" if c is None else f"{c:+.0f}%"
+
+    name = {k: n for k, n, _ in SERIES}
+    tiles, shares_rows, blocks, ahead_all = [], {}, [], []
+    for k, df in data.items():
+        cur = df[df["week"] == week]
+        prev_weeks = sorted(w for w in df["week"].unique() if w < week)[-REDDIT_BASE_WEEKS:]
+        prev = df[df["week"].isin(prev_weeks)]
+        posts = load_reddit_posts(k, week)
+        n_posts = len(posts) if not posts.empty else int(cur.drop_duplicates("reddit_query")["posts"].sum())
+        tiles.append(f'<div class="tile"><div class="tl">{esc(name[k])}</div><div class="tv-big">{n_posts}</div>'
+                     f'<div class="ts">posts matching a search term ({esc(week)})</div>'
+                     f'<div class="tn"><b>{int(posts["score"].sum()) if not posts.empty else 0:,}</b> upvotes, '
+                     f'<b>{int(posts["num_comments"].sum()) if not posts.empty else 0:,}</b> comments</div></div>')
+
+        # Share of the week's posts per domain (a post can match terms in several domains)
+        if not posts.empty:
+            doms = posts["domains"].fillna("").str.split(";").explode()
+            for d in DOMAINS + [BUILDER]:
+                shares_rows.setdefault(d, {})[k] = 100 * (doms == d).sum() / len(posts)
+
+        # Per term: this week vs the average of the previous weeks (missing weeks = 0 posts)
+        base = (prev.groupby(["domain", "seed"])["posts"].sum() / len(prev_weeks)) if prev_weeks else pd.Series(dtype=float)
+        terms = []
+        for r in cur.itertuples():
+            avg = float(base.get((r.domain, r.seed), 0.0)) if prev_weeks else None
+            tc = trends_change.get((k, query_key(r.seed), r.domain))
+            terms.append({"r": r, "avg": avg, "trends": tc})
+        terms.sort(key=lambda t: (-t["r"].posts, -t["r"].comments))
+        seen, top = set(), []
+        for t in terms:  # one row per Reddit search (several seeds can share one)
+            if t["r"].reddit_query not in seen:
+                seen.add(t["r"].reddit_query)
+                top.append(t)
+        rows = []
+        for t in top[:10]:
+            r = t["r"]
+            vs = "–" if t["avg"] is None else f'{t["avg"]:.1f}'
+            link = (f'<a href="{esc(r.top_post_url)}">{esc(r.top_post_title[:80])}</a>' if r.top_post_url else "–")
+            rows.append([esc(r.reddit_query), esc(r.domain), str(r.posts), f"{r.upvotes:,}", f"{r.comments:,}", vs,
+                         esc(fmt_t(t["trends"])), link])
+        blocks.append(f'<h3>{esc(name[k])}: most talked-about terms</h3>'
+                      + table(["Reddit search", "Domain", "Posts", "Upvotes", "Comments",
+                               f"Avg posts, previous {len(prev_weeks)} wk" if prev_weeks else "Avg posts before",
+                               "Google Trends change", "Top post"], rows, "examples"))
+        capped = cur[cur["capped"].astype(str) == "True"]["reddit_query"].unique()
+        if len(capped):
+            caveats.append(f"{name[k]} Reddit: {len(capped)} searches hit the 300-post limit, so their counts are a floor: "
+                           + ", ".join(f'"{q}"' for q in capped[:5]) + ".")
+
+        # Rising on Reddit, and whether Google Trends shows it too
+        weeks_have = len(prev_weeks) + 1
+        if weeks_have < REDDIT_MIN_WEEKS:
+            caveats.append(f"{name[k]} Reddit: {weeks_have} week{'s' if weeks_have > 1 else ''} of data so far; rising terms "
+                           f"are flagged from {REDDIT_MIN_WEEKS} weeks on.")
+            continue
+        rising = [t for t in top if t["r"].posts >= REDDIT_MIN_POSTS and t["r"].posts >= REDDIT_RISE * max(t["avg"], 1.0)]
+        for t in rising:
+            t["city"] = k
+            t["ahead"] = t["trends"] is None or t["trends"] < 10
+        ahead_all += rising
+        if rising:
+            ahead = [t for t in rising if t["ahead"]]
+            txt = ", ".join(f'<b>{esc(t["r"].reddit_query)}</b> ({t["r"].posts} posts vs {t["avg"]:.1f})' for t in rising[:4])
+            more = f" and {len(rising) - 4} more" if len(rising) > 4 else ""
+            highlights.append(("Reddit", f"{name[k]}: talk rising on Reddit: {txt}{more}"
+                               + (f". {len(ahead)} of {len(rising)} aren't rising in Google Trends (yet)." if ahead else ".")))
+
+    out = [head, f'<div class="tiles">{"".join(tiles)}</div>']
+    if shares_rows:
+        series = [s for s in SERIES if s[0] in data]
+        out.append('<h3>What the talk is about</h3><p class="sub">Share of each city\'s matching posts per domain '
+                   '(a post can match terms in several domains).</p>' + legend(series)
+                   + paired_hbars([{"label": d, "values": v} for d, v in shares_rows.items() if any(v.values())], series))
+    if ahead_all:
+        out.append('<h3>Rising on Reddit</h3><p class="sub">At least '
+                   f'{REDDIT_MIN_POSTS} posts this week and {REDDIT_RISE:.0f}× the average of the previous weeks. '
+                   '"Ahead of Google" = Google Trends shows no rise (under +10%) or too little search volume to measure.</p>'
+                   + table(["City", "Reddit search", "Domain", "Posts now", "Avg before", "Google Trends change", "Signal"],
+                           [[esc(name[t["city"]]), esc(t["r"].reddit_query), esc(t["r"].domain), str(t["r"].posts),
+                             f'{t["avg"]:.1f}', esc(fmt_t(t["trends"])),
+                             "<b>Ahead of Google</b>" if t["ahead"] else "Rising in both"] for t in ahead_all]))
+    caveats.append("Reddit: counts are posts whose title or text matches all words of the search; comments are the "
+                   "comment totals on those posts (Reddit's API doesn't search comments). Upvotes are Reddit's net score.")
+    return "".join(out + blocks) + "</section>"
+
+
 def noise_caveats(cities: dict, caveats: list):
     for c in cities.values():
         r = c.rows(c.week)
@@ -1058,7 +1196,7 @@ document.querySelectorAll('section table').forEach(t=>{const w=document.createEl
 def section_summary(highlights: list, caveats: list) -> str:
     """The week at a glance: only findings that already passed each section's
     noise checks (churn range, consistency across Trends pulls), in a fixed order."""
-    order = ["Google Trends", "Search suggestions", "Both cities", "Seasonal", "Events"]
+    order = ["Google Trends", "Reddit", "Search suggestions", "Both cities", "Seasonal", "Events"]
     rows = sorted(highlights, key=lambda h: order.index(h[0]) if h[0] in order else len(order))
     items = "".join(f'<li><span class="hk">{esc(k)}</span>{v}</li>' for k, v in rows)
     todo = sum(1 for c in caveats if "add them to" in c or "no venue type yet" in c)
@@ -1080,6 +1218,7 @@ def build(week: str) -> str:
         section_rising(week, caveats),
         section_builder(week),
         section_events(week, caveats, highlights),
+        section_reddit(week, caveats, highlights),
     ]
     noise_caveats(cities, caveats)
     body.insert(0, section_summary(highlights, caveats))
@@ -1089,12 +1228,12 @@ def build(week: str) -> str:
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in [
         ("summary", "This week"), ("overview", "Overview"), ("new-gone", "New &amp; gone"), ("languages", "Berlin EN vs DE"),
         ("tidbits", "Tidbits"), ("trends", "Trends"), ("rising", "Rising searches"), ("builder", "AI &amp; builder terms"),
-        ("events", "Events"), ("caveats", "Caveats")])
+        ("events", "Events"), ("reddit", "Reddit"), ("caveats", "Caveats")])
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>City Pulse {esc(week)}</title><style>{CSS}</style></head><body><main>'
             f'<header><h1>City Cultural Pulse — {esc(week)}</h1>'
-            f'<p>Berlin vs New York · Google autocomplete + Trends · generated {generated}</p></header>'
+            f'<p>Berlin vs New York · Google autocomplete + Trends, Luma, Reddit · generated {generated}</p></header>'
             f'<nav>{nav}</nav>{"".join(body)}</main><div id="tip" hidden></div><script>{JS}</script></body></html>')
 
 

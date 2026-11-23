@@ -390,6 +390,34 @@ VENUE_TYPES = [
 HIDDEN_VENUE = "Address hidden until approved"
 UNKNOWN_VENUE = "Unclassified"
 
+# ── Reddit ────────────────────────────────────────────────────────────────────
+# Talk volume per seed term: posts from the last 7 days in each city's local
+# subreddits that match the term, with their upvotes and comment counts
+# (reddit.py, official API). The subreddit already says which city, so the city
+# name is dropped from the search ("Berlin nightlife" → "nightlife"). Each city
+# has its own mix of subreddits, so compare a city with itself week to week,
+# not Berlin's counts with New York's. Subreddits that don't exist or are
+# private are skipped with a log line. Added 2026-W48.
+
+REDDIT_SUBREDDITS = {
+    "berlin":   ["berlin", "askberlin", "berlinsocialclub"],
+    "new_york": ["nyc", "AskNYC", "FoodNYC"],
+    "paris":    ["paris", "ParisTravelGuide"],
+}
+
+# City words removed from seeds before searching (lowercase, whole words).
+REDDIT_CITY_WORDS = {
+    "berlin":   ["berliner", "berlin"],
+    "new_york": ["new york city", "new york", "nyc"],
+    "paris":    ["parisienne", "parisien", "paris"],
+}
+# Filler words that would only narrow Reddit's search (all words must match).
+REDDIT_STOPWORDS = set("""
+a an the in of from to for at best top how where what
+in von ab beste besten
+à a de du des d la le les depuis dans où meilleur meilleure meilleurs meilleures
+""".split())
+
 
 def get_seeds(city_key: str) -> dict:
     """
