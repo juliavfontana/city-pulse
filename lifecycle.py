@@ -60,8 +60,13 @@ def known_levels(city_key: str) -> dict:
     return ratio.groupby(df["query"]).mean().fillna(0).to_dict()
 
 
-def fetch_history(city_key: str) -> None:
-    """Pulls 2015-now monthly Trends for every seed term, appending to disk per batch."""
+def fetch_history(city_key: str, only: list = None, force: bool = False) -> None:
+    """
+    Pulls 2015-now monthly Trends for every seed term, appending to disk per batch.
+    `only` limits it to those exact queries; with `force` their old rows are
+    replaced (small terms batched with big ones lose resolution, so a focused
+    refetch gives them a cleaner series).
+    """
     from pytrends.request import TrendReq
 
     city = CITIES[city_key]
@@ -74,6 +79,19 @@ def fetch_history(city_key: str) -> None:
     for domain, queries in get_seeds(city_key).items():
         for q in queries:
             searches.setdefault(search_key(q), []).append((domain, q))
+
+    if only:
+        wanted = set(only)
+        searches = {k: v for k, v in searches.items() if any(q in wanted for _, q in v)}
+        unknown = wanted - {q for v in searches.values() for _, q in v}
+        if unknown:
+            print(f"  Not a seed in {display}: {sorted(unknown)}")
+
+    if force and only and path.exists():
+        kept = load_history(city_key)
+        kept = kept[~kept["query"].isin(only)]
+        kept.to_csv(path, index=False)
+        print(f"  Dropped old rows for {len(only)} refetched searches")
 
     done = set(load_history(city_key)["query"].unique()) if path.exists() else set()
     level = known_levels(city_key)
@@ -120,7 +138,7 @@ def fetch_history(city_key: str) -> None:
 # ── Score ────────────────────────────────────────────────────────────────────
 
 MIN_PEAK = 2.0          # at some point at least this % of the anchor's interest
-MIN_ACTIVE_MONTHS = 24  # months with real interest, so one-off blips don't count
+MIN_ACTIVE_MONTHS = 12  # a full year of real interest; young AI terms have little more
 
 
 def score_terms(city_key: str) -> pd.DataFrame:
@@ -372,17 +390,22 @@ def lifecycle_panel(rows: pd.DataFrame, x: float, y: float, w: float, h: float) 
     return parts
 
 
-def sparkline(values, x, y, w, h, color) -> list:
+def sparkline(values, x, y, w, h, color, top=None) -> list:
+    values = list(values)
     vals = [v for v in values if v == v]
     if not vals:
         return []
-    top = max(vals)
-    n = len(vals)
+    top = top or max(vals)
+    n = len(values)
     pts = []
-    for i, v in enumerate(vals):
+    for i, v in enumerate(values):
+        if v != v:  # NaN before the term existed
+            continue
         px = x + w * i / (n - 1)
         py = y + h - (v / top) * h
         pts.append((px, py))
+    if not pts:
+        return []
     d = " ".join(f"{'M' if i == 0 else 'L'}{px:.1f},{py:.1f}" for i, (px, py) in enumerate(pts))
     ex, ey = pts[-1]
     return [
@@ -462,6 +485,108 @@ def render(city_key: str, rows: pd.DataFrame) -> str:
     return "\n".join(parts)
 
 
+# ── Compare ────────────────────────────────────────────────────────────────
+
+# The agreed shortlist (2026-12-15): (label, Berlin query, New York query).
+# Edit here to change what the comparison chart shows.
+COMPARE_ROWS = [
+    ("Claude Code", "Claude Code", "Claude Code"),
+    ("AI agent", "AI agent", "AI agent"),
+    ("AI safety", "AI safety", "AI safety"),
+    ("world model", "world model", "world model"),
+    ("agentic AI", "agentic AI", "agentic AI"),
+    ("quantum computing", "quantum computing", "quantum computing"),
+    ("EU AI Act", "EU AI Act", "EU AI Act"),
+    ("humanoid robot", "humanoid robot", "humanoid robot"),
+    ("startups", "Berlin startups", "New York startups"),
+    ("fintech", "Berlin fintech", "New York fintech"),
+    ("VC", "VC Berlin", "VC firms New York"),
+]
+
+
+def show_level(v: float) -> str:
+    return f"{v:.0f}" if v >= 10 else f"{v:.1f}"
+
+
+def render_compare(city_a: str, city_b: str) -> str:
+    """One row per concept: both cities' 12-month rolling lines on a shared scale."""
+    scores = {c: score_terms(c).set_index("query") for c in (city_a, city_b)}
+    rows = []
+    for label, qa, qb in COMPARE_ROWS:
+        ra = scores[city_a].loc[qa] if qa in scores[city_a].index else None
+        rb = scores[city_b].loc[qb] if qb in scores[city_b].index else None
+        rows.append((label, ra, rb))
+
+    display = {city_a: CITIES[city_a]["display_name"], city_b: CITIES[city_b]["display_name"]}
+    color = {city_a: VIOLET, city_b: ORANGE}
+    last_month = max(s["rolling"].index[-1] for _, ra, rb in rows for s in (ra, rb) if s is not None)
+
+    leads_a = sum(1 for _, ra, rb in rows if ra is not None and rb is not None and ra["level"] > rb["level"])
+    leads_b = sum(1 for _, ra, rb in rows if ra is not None and rb is not None and rb["level"] > ra["level"])
+
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" viewBox="0 0 {W} {{H}}" font-family="{FONT}">',
+             f'<rect x="0" y="0" width="{W}" height="{{H}}" fill="{BG}"/>']
+
+    y = 110
+    for line in wrap(f"{display[city_a]} vs {display[city_b]}: the AI and startup search wave",
+                     88, W - 2 * MARGIN, bold=True):
+        parts.append(txt(MARGIN, y, line, 88, 800))
+        y += 100
+    y += 14
+    parts.append(txt(MARGIN, y, f"Google searches in each city, 2015 to {month_label(last_month)}. "
+                                f"Berlin is violet, New York is orange.", 38, 400, GRAY))
+    y += 56
+    parts.append(txt(MARGIN, y,
+                     f"{display[city_b]} runs hotter on {leads_b} of {leads_a + leads_b} concepts, "
+                     f"{display[city_a]} on {leads_a}.", 38, 700, INK))
+    y += 70
+
+    name_w, block_w, block_x = 380, 460, [520, 1040]
+    row_h = 220
+    for label, ra, rb in rows:
+        top = y
+        for line_i, line in enumerate(wrap(label, 40, name_w, bold=True)[:2]):
+            parts.append(txt(MARGIN, top + 86 + line_i * 48, line, 40, 700, INK))
+
+        pair_top = None
+        for city_key, r, bx in ((city_a, ra, block_x[0]), (city_b, rb, block_x[1])):
+            parts.append(txt(bx, top + 32, display[city_key].upper(), 22, 700, GRAY, extra=' letter-spacing="2"'))
+            if r is None:
+                parts.append(txt(bx, top + 82, "no data", 40, 700, LIGHT_GRAY))
+                continue
+            parts.append(txt(bx, top + 82, show_level(r["level"]), 46, 800, color[city_key]))
+            if pair_top is None or r["rolling"].max() > pair_top:
+                pair_top = r["rolling"].max()
+
+        for city_key, r, bx in ((city_a, ra, block_x[0]), (city_b, rb, block_x[1])):
+            if r is None:
+                continue
+            parts.extend(sparkline(list(r["rolling"]), bx, top + 100, block_w, 80, color[city_key], top=pair_top))
+            parts.append(txt(bx + block_w, top + 208, f"{r['pct_peak'] * 100:.0f}% of its peak",
+                             22, 400, GRAY, anchor="end"))
+
+        parts.append(f'<line x1="{MARGIN}" y1="{top + row_h - 6}" x2="{W - MARGIN}" y2="{top + row_h - 6}" stroke="{LIGHT_GRAY}" stroke-width="1.5"/>')
+        y += row_h
+
+    y += 60
+    note = ("How to read: the two lines in a row share one scale (the bigger city's peak = 100), so "
+            "their heights compare directly. The number is average interest over the last 12 "
+            "months, with the same fixed anchor term set to 100 in each city. Year-over-year "
+            "changes are left out on purpose: most of these terms barely existed a year ago, so "
+            "the % is mostly a base effect. Source: Google Trends, "
+            f"{display[city_a]} ({CITIES[city_a]['geo_trends']}) and {display[city_b]} "
+            f"({CITIES[city_b]['geo_trends']}), January 2015 to {month_label(last_month)}.")
+    for line in wrap(note, 24, W - 2 * MARGIN):
+        parts.append(txt(MARGIN, y, line, 24, 400, GRAY))
+        y += 32
+
+    height = int(y + 40)
+    parts[0] = parts[0].replace("{H}", str(height))
+    parts[1] = parts[1].replace("{H}", str(height))
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
 def svg_to_png(svg_path: Path, png_path: Path, width: int, height: int, scale: int = 2) -> None:
     import subprocess
     chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -477,13 +602,29 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Trend lifecycle infographic per city")
     parser.add_argument("--city", choices=list(CITIES) + ["all"], default="all")
     parser.add_argument("--fetch", action="store_true", help="pull long history (slow, resumable)")
+    parser.add_argument("--only", help="comma-separated queries to fetch, instead of every seed")
+    parser.add_argument("--force", action="store_true", help="refetch --only queries and replace their rows")
     parser.add_argument("--top", type=int, default=14, help="terms on the chart")
+    parser.add_argument("--compare", help="two cities, e.g. berlin,new_york: render them side by side")
     args = parser.parse_args()
 
     cities = list(CITIES) if args.city == "all" else [args.city]
+    only = [q.strip() for q in args.only.split(",")] if args.only else None
+    if args.compare:
+        a, b = [c.strip() for c in args.compare.split(",")]
+        svg = render_compare(a, b)
+        out_dir = Path("reports")
+        out_dir.mkdir(exist_ok=True)
+        svg_path = out_dir / f"compare_{a}_{b}.svg"
+        png_path = out_dir / f"compare_{a}_{b}.png"
+        svg_path.write_text(svg)
+        height = int(svg.split('viewBox="0 0 ' + str(W) + ' ')[1].split('"')[0])
+        svg_to_png(svg_path, png_path, W, height)
+        print(f"[Compare] {a} vs {b}: {len(COMPARE_ROWS)} rows -> {png_path}")
+        return
     for city_key in cities:
         if args.fetch:
-            fetch_history(city_key)
+            fetch_history(city_key, only=only, force=args.force)
             continue
         terms = score_terms(city_key)
         if terms.empty:
