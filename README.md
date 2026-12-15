@@ -22,6 +22,7 @@ city-pulse/
 ├── venues.csv              # known venues → venue type (add new ones here)
 ├── analyze.py              # trend scoring + report generation
 ├── report.py               # weekly HTML report
+├── lifecycle.py            # long-history trend lifecycle infographics
 ├── run_weekly.sh           # the Sunday run (collect, events, Reddit, report, data backup)
 ├── .env                    # Reddit API credentials (git-ignored, never committed)
 ├── data/
@@ -161,6 +162,28 @@ Outputs to `reports/`:
 - `trend_scores_<city>_YYYY-WXX.csv` — scored and ranked queries
 - `weekly_report_<city>_YYYY-WXX.txt` — report + LinkedIn post draft
 - `comparison_report_YYYY-WXX.txt` — cross-city comparison
+
+### Step 5: Trend lifecycle infographic
+
+The weekly data only covers the last 12 months, too short to see where a trend sits
+in its lifecycle. `lifecycle.py` pulls the same seed terms from 2015 to today at
+monthly resolution and renders an infographic: the lifecycle curve ("still growing",
+"at their peak", "past their peak") plus one sparkline per term.
+
+```bash
+.venv/bin/python lifecycle.py --fetch          # pull the long history (slow, resumable)
+.venv/bin/python lifecycle.py                 # chart both cities
+.venv/bin/python lifecycle.py --city berlin --top 14
+```
+
+Raw pulls go to `data/<city>/lifecycle_history.csv` (resumable: a rerun fetches only
+missing terms). The chart is written to `reports/lifecycle_<city>.svg` and `.png`
+(PNG via headless Chrome). Each line is a 12-month rolling average of that term's
+own Google searches, scaled to its own peak; "up X%" compares the last 12 months
+with the 12 before, and "X% of peak" compares the last 12 months with the term's
+best 12 months since 2015. Terms are picked and ranked by current interest
+relative to the Duolingo anchor, spread across the lifecycle instead of taking
+the biggest overall.
 
 ---
 
